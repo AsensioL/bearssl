@@ -343,6 +343,12 @@ make_client_sign(br_ssl_client_context *ctx)
 
 \ =======================================================================
 
+cc: apply-client-peer-rsl ( S -- ) {
+	uint16_t S = (uint16_t)T0_POP();
+
+	br_ssl_engine_apply_peer_rsl((br_ssl_engine_context *)ENG, S, 1);
+}
+
 : addr-ctx:
 	next-word { field }
 	"addr-" field + 0 1 define-word
@@ -365,9 +371,11 @@ addr-ctx: hash_id
 : ext-sni-length ( -- len )
 	addr-server_name strlen dup if 9 + then ;
 
-\ Length of Maximum Fragment Length extension.
-: ext-frag-length ( -- len )
-	addr-log_max_frag_len get8 14 = if 0 else 5 then ;
+\ Length of record_size_limit extension (RFC 8449). Always included so
+\ the server learns the maximum TLSPlaintext size this client can
+\ receive (RFC 8449 SHOULD advertise).
+: ext-rsl-length ( -- len )
+	6 ;
 
 \ Length of Signatures extension.
 : ext-signatures-length ( -- len )
@@ -427,7 +435,7 @@ cc: ext-ALPN-length ( -- len ) {
 
 	\ Compute length for extensions (without the general two-byte header).
 	\ This does not take padding extension into account.
-	ext-reneg-length ext-sni-length + ext-frag-length +
+	ext-reneg-length ext-sni-length + ext-rsl-length +
 	ext-signatures-length +
 	ext-supported-curves-length + ext-point-format-length +
 	ext-ALPN-length +
@@ -502,10 +510,10 @@ cc: ext-ALPN-length ( -- len ) {
 			0 write8                       \ name type: host_name
 			3 - write-blob-head16          \ the name itself
 		then
-		ext-frag-length if
-			0x0001 write16          \ extension type (1)
-			0x0001 write16          \ extension length
-			addr-log_max_frag_len get8 8 - write8
+		ext-rsl-length if
+			0x001C write16          \ extension type (28)
+			0x0002 write16          \ extension length
+			addr-record_size_limit_recv get16 write16
 		then
 		ext-signatures-length if
 			0x000D write16          \ extension type (13)
@@ -570,14 +578,12 @@ cc: ext-ALPN-length ( -- len ) {
 : read-server-sni ( lim -- lim )
 	read16 if ERR_BAD_SNI fail then ;
 
-\ Parse server Max Fragment Length extension. If present, then it should
-\ advertise the same length as the client. Note that whether the server
-\ sends it or not changes nothing for us: we won't send any record larger
-\ than the advertised value anyway, and we will accept incoming records
-\ up to our input buffer length.
-: read-server-frag ( lim -- lim )
-	read16 1 = ifnot ERR_BAD_FRAGLEN fail then
-	read8 8 + addr-log_max_frag_len get8 = ifnot ERR_BAD_FRAGLEN fail then ;
+\ Parse server record_size_limit extension (RFC 8449).
+: read-server-rsl ( lim -- lim )
+	read16 2 = ifnot ERR_BAD_FRAGLEN fail then
+	read16 { S }
+	S 64 < S 16384 > or if ERR_BAD_FRAGLEN fail then
+	S apply-client-peer-rsl ;
 
 \ Parse server Secure Renegotiation extension. This is called only if
 \ the client sent that extension, so we only have two cases to
@@ -709,7 +715,7 @@ cc: DEBUG-BLOB ( addr len -- ) {
 		\ yet; and then process it.
 		ext-sni-length { ok-sni }
 		ext-reneg-length { ok-reneg }
-		ext-frag-length { ok-frag }
+		ext-rsl-length { ok-rsl }
 		ext-signatures-length { ok-signatures }
 		ext-supported-curves-length { ok-curves }
 		ext-point-format-length { ok-points }
@@ -729,15 +735,13 @@ cc: DEBUG-BLOB ( addr len -- ) {
 					read-server-sni
 				endof
 
-				\ Max Frag Length. The contents shall be
-				\ a single byte whose value matches the one
-				\ sent by the client.
-				0x0001 of
-					ok-frag ifnot
+				\ record_size_limit (RFC 8449).
+				0x001C of
+					ok-rsl ifnot
 						ERR_EXTRA_EXTENSION fail
 					then
-					0 >ok-frag
-					read-server-frag
+					0 >ok-rsl
+					read-server-rsl
 				endof
 
 				\ Secure Renegotiation.

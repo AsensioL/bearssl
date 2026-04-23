@@ -2159,6 +2159,15 @@ void br_ssl_engine_new_max_frag_len(
 	br_ssl_engine_context *rc, unsigned max_frag_len);
 
 /*
+ * Apply the peer's record_size_limit (RFC 8449) to the effective
+ * outgoing plaintext size. If has_peer is zero, the peer extension
+ * was not present and the TLS default (2^14) applies for the min().
+ * Otherwise peer_recv_limit is the uint16 from the peer's extension.
+ */
+void br_ssl_engine_apply_peer_rsl(br_ssl_engine_context *rc,
+	uint16_t peer_recv_limit, unsigned has_peer);
+
+/*
  * Test whether the current incoming record has been fully received
  * or not. This functions returns 0 only if a complete record header
  * has been received, but some of the (possibly encrypted) payload
