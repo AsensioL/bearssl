@@ -114,7 +114,7 @@ static struct {
 	}, {
 		BR_ERR_BAD_FRAGLEN,
 		"BR_ERR_BAD_FRAGLEN",
-		"Server's max fragment length does not match client's."
+		"Invalid or inconsistent record_size_limit extension (RFC 8449)."
 	}, {
 		BR_ERR_BAD_SECRENEG,
 		"BR_ERR_BAD_SECRENEG",

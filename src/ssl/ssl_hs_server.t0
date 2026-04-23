@@ -392,6 +392,12 @@ verify_CV_sig(br_ssl_server_context *ctx, size_t sig_len)
 
 \ =======================================================================
 
+cc: apply-server-peer-rsl ( C -- ) {
+	uint16_t C = (uint16_t)T0_POP();
+
+	br_ssl_engine_apply_peer_rsl((br_ssl_engine_context *)ENG, C, 1);
+}
+
 : addr-ctx:
 	next-word { field }
 	"addr-" field + 0 1 define-word
@@ -441,42 +447,13 @@ addr-ctx: sign_hash_id
 	\ Close extension value.
 	close-elt ;
 
-\ Set the new maximum fragment length. BEWARE: this shall be called only
-\ after reading the ClientHello and before writing the ServerHello.
-cc: set-max-frag-len ( len -- ) {
-	size_t max_frag_len = T0_POP();
-
-	br_ssl_engine_new_max_frag_len(ENG, max_frag_len);
-
-	/*
-	 * We must adjust our own output limit. Since we call this only
-	 * after receiving a ClientHello and before beginning to send
-	 * the ServerHello, the next output record should be empty at
-	 * that point, so we can use max_frag_len as a limit.
-	 */
-	if (ENG->hlen_out > max_frag_len) {
-		ENG->hlen_out = max_frag_len;
-	}
-}
-
-\ Read the client Max Frag Length extension.
-: read-client-frag ( lim -- lim )
-	\ Extension value must have length exactly 1 byte.
-	read16 1 <> if ERR_BAD_FRAGLEN fail then
-	read8
-
-	\ The byte value must be 1, 2, 3 or 4.
-	dup dup 0= swap 5 >= or if ERR_BAD_FRAGLEN fail then
-
-	\ If our own maximum fragment length is greater, then we reduce
-	\ our length.
-	8 + dup addr-log_max_frag_len get8 < if
-		dup 1 swap << set-max-frag-len
-		dup addr-log_max_frag_len set8
-		addr-peer_log_max_frag_len set8
-	else
-		drop
-	then ;
+\ Read the client record_size_limit extension (RFC 8449).
+: read-client-rsl ( lim -- lim )
+	addr-record_size_limit_peer get16 if ERR_BAD_FRAGLEN fail then
+	read16 2 <> if ERR_BAD_FRAGLEN fail then
+	read16 { C }
+	C 64 < C 16384 > or if ERR_BAD_FRAGLEN fail then
+	C apply-server-peer-rsl ;
 
 \ Read the Secure Renegotiation extension from the client.
 : read-client-reneg ( lim -- lim )
@@ -740,9 +717,13 @@ cc: save-session ( -- ) {
 				0x0000 of
 					read-client-sni
 				endof
-				\ Max Frag Length.
+				\ Legacy max_fragment_length (RFC 6066); ignored.
 				0x0001 of
-					read-client-frag
+					read-ignore-16
+				endof
+				\ record_size_limit (RFC 8449).
+				0x001C of
+					read-client-rsl
 				endof
 				\ Secure Renegotiation.
 				0xFF01 of
@@ -924,9 +905,9 @@ cc: save-session ( -- ) {
 	then
 	{ ext-reneg-len }
 
-	\ Compute length of Max Fragment Length extension.
-	addr-peer_log_max_frag_len get8 if 5 else 0 then
-	{ ext-max-frag-len }
+	\ Compute length of record_size_limit extension (RFC 8449).
+	addr-record_size_limit_peer get16 if 6 else 0 then
+	{ ext-rsl-sh-len }
 
 	\ Compute length of ALPN extension. This also copy the
 	\ selected protocol name into the pad.
@@ -934,7 +915,7 @@ cc: save-session ( -- ) {
 	{ ext-ALPN-len }
 
 	\ Adjust ServerHello length to account for the extensions.
-	ext-reneg-len ext-max-frag-len + ext-ALPN-len + dup if 2 + then +
+	ext-reneg-len ext-rsl-sh-len + ext-ALPN-len + dup if 2 + then +
 	write24
 
 	\ Protocol version
@@ -959,7 +940,7 @@ cc: save-session ( -- ) {
 	0 write8
 
 	\ Extensions
-	ext-reneg-len ext-max-frag-len + ext-ALPN-len + dup if
+	ext-reneg-len ext-rsl-sh-len + ext-ALPN-len + dup if
 		write16
 		ext-reneg-len dup if
 			0xFF01 write16
@@ -968,9 +949,9 @@ cc: save-session ( -- ) {
 		else
 			drop
 		then
-		ext-max-frag-len if
-			0x0001 write16
-			1 write16 addr-peer_log_max_frag_len get8 8 - write8
+		ext-rsl-sh-len if
+			0x001C write16
+			0x0002 write16 addr-record_size_limit_recv get16 write16
 		then
 		ext-ALPN-len dup if
 			\ Note: the selected protocol name was previously

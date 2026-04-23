@@ -159,8 +159,8 @@ extern "C" {
     claim to support. */
 #define BR_ERR_BAD_COMPRESSION        17
 
-/** \brief SSL status: server's max fragment length does not match
-    client's. */
+/** \brief SSL status: invalid or inconsistent record_size_limit
+    extension (RFC 8449). */
 #define BR_ERR_BAD_FRAGLEN            18
 
 /** \brief SSL status: secure renegotiation failed. */
@@ -857,14 +857,21 @@ typedef struct {
 	size_t ibuf_len, obuf_len;
 
 	/*
-	 * Maximum fragment length applies to outgoing records; incoming
-	 * records can be processed as long as they fit in the input
-	 * buffer. It is guaranteed that incoming records at least as big
-	 * as max_frag_len can be processed.
+	 * Maximum plaintext size for outgoing records (after negotiation
+	 * with the peer's record_size_limit, RFC 8449). Incoming records
+	 * can be processed as long as they fit in the input buffer.
 	 */
 	uint16_t max_frag_len;
-	unsigned char log_max_frag_len;
-	unsigned char peer_log_max_frag_len;
+	/*
+	 * Local receive limit advertised in record_size_limit (plaintext
+	 * octets per record this endpoint is willing to receive).
+	 */
+	uint16_t record_size_limit_recv;
+	/*
+	 * Peer's advertised receive limit from record_size_limit, or 0 if
+	 * the peer did not send the extension in this handshake.
+	 */
+	uint16_t record_size_limit_peer;
 
 	/*
 	 * Buffering management registers.

@@ -228,11 +228,11 @@
  * -----
  *
  * 'max_frag_len' is the maximum plaintext size for an outgoing record.
- * By default, it is set to the maximum value that fits in the provided
- * buffers, in the following list: 512, 1024, 2048, 4096, 16384. The
- * caller may change it if needed, but the new value MUST still fit in
- * the buffers, and it MUST be one of the list above for compatibility
- * with the Maximum Fragment Length extension.
+ * By default, it is set to the largest value that fits the provided
+ * buffers, up to the TLS 1.2 maximum (2^14). The caller may change it if
+ * needed, but the new value MUST still fit in the buffers. The
+ * record_size_limit extension (RFC 8449) may lower it further during
+ * the handshake.
  *
  * For incoming records, only the total buffer length and current
  * encryption mode impact the maximum length for incoming records. The
@@ -340,6 +340,36 @@ br_ssl_engine_new_max_frag_len(br_ssl_engine_context *rc, unsigned max_frag_len)
 	}
 }
 
+/* see inner.h */
+void
+br_ssl_engine_apply_peer_rsl(br_ssl_engine_context *rc,
+	uint16_t peer_recv_limit, unsigned has_peer)
+{
+	uint16_t eff;
+	unsigned lim;
+
+	if (!has_peer) {
+		eff = 16384;
+	} else {
+		eff = peer_recv_limit;
+		if (eff < 64) {
+			eff = 16384;
+		}
+	}
+	if (rc->record_size_limit_recv < eff) {
+		lim = rc->record_size_limit_recv;
+	} else {
+		lim = eff;
+	}
+	if (has_peer) {
+		rc->record_size_limit_peer = peer_recv_limit;
+	}
+	if (rc->hlen_out > lim) {
+		rc->hlen_out = lim;
+	}
+	br_ssl_engine_new_max_frag_len(rc, lim);
+}
+
 /* see bearssl_ssl.h */
 void
 br_ssl_engine_set_buffer(br_ssl_engine_context *rc,
@@ -352,17 +382,17 @@ br_ssl_engine_set_buffer(br_ssl_engine_context *rc,
 		 * In bidirectional mode, we want to maximise input
 		 * buffer size, since we support arbitrary fragmentation
 		 * when sending, but the peer will not necessarily
-		 * comply to any low fragment length (in particular if
-		 * we are the server, because the maximum fragment
-		 * length extension is under client control).
+		 * comply to any low record_size_limit from the peer (in
+		 * particular if we are the server, because the client's
+		 * advertised receive limit caps our sends).
 		 *
 		 * We keep a minimum size of 512 bytes for the plaintext
 		 * of our outgoing records.
 		 *
 		 * br_ssl_engine_set_buffers_bidi() will compute the maximum
-		 * fragment length for outgoing records by using the minimum
-		 * of allocated spaces for both input and output records,
-		 * rounded down to a standard length.
+		 * plaintext size for outgoing records from the minimum of
+		 * allocated spaces for both input and output records,
+		 * rounded down to the largest power of two that fits.
 		 */
 		if (bidi) {
 			size_t w;
@@ -419,12 +449,12 @@ br_ssl_engine_set_buffers_bidi(br_ssl_engine_context *rc,
 		rc->obuf_len = obuf_len;
 
 		/*
-		 * Compute the maximum fragment length, that fits for
-		 * both incoming and outgoing records. This length will
-		 * be used in fragment length negotiation, so we must
-		 * honour it both ways. Regardless, larger incoming
-		 * records will be accepted, as long as they fit in the
-		 * actual buffer size.
+		 * Compute the maximum plaintext size that fits for both
+		 * incoming and outgoing records. This becomes
+		 * record_size_limit_recv (RFC 8449) and the initial
+		 * max_frag_len before the peer's extension is applied.
+		 * Larger incoming records are still accepted when they fit
+		 * in the actual buffer size.
 		 */
 		for (u = 14; u >= 9; u --) {
 			size_t flen;
@@ -439,12 +469,10 @@ br_ssl_engine_set_buffers_bidi(br_ssl_engine_context *rc,
 		if (u == 8) {
 			br_ssl_engine_fail(rc, BR_ERR_BAD_PARAM);
 			return;
-		} else if (u == 13) {
-			u = 12;
 		}
-		rc->max_frag_len = (size_t)1 << u;
-		rc->log_max_frag_len = u;
-		rc->peer_log_max_frag_len = 0;
+		rc->max_frag_len = (uint16_t)((size_t)1 << u);
+		rc->record_size_limit_recv = rc->max_frag_len;
+		rc->record_size_limit_peer = 0;
 	}
 	rc->out.vtable = &br_sslrec_out_clear_vtable;
 	make_ready_in(rc);

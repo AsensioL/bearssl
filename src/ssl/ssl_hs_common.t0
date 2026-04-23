@@ -149,8 +149,8 @@ cc: set32 ( val addr -- ) {
 	postpone literal postpone ; ;
 
 addr-eng: max_frag_len
-addr-eng: log_max_frag_len
-addr-eng: peer_log_max_frag_len
+addr-eng: record_size_limit_recv
+addr-eng: record_size_limit_peer
 addr-eng: shutdown_recv
 addr-eng: record_type_in
 addr-eng: record_type_out
